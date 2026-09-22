@@ -204,18 +204,19 @@ h1, h2, h3, h4, .brand-font {
   display: none !important;
 }
 
-/* Print Styles for Thermal Labels & Restock Sheets */
+/* Print Styles: Standard A4 / Letter PDF Documents for Restock Sheets & Workshop Orders */
 @media print {
   @page {
-    size: 63mm 11mm;
-    margin: 0;
+    size: portrait;
+    margin: 10mm 12mm;
   }
 
   html, body {
     margin: 0 !important;
     padding: 0 !important;
-    background-color: #ffffff !important;
+    background: #ffffff !important;
     color: #000000 !important;
+    font-family: Arial, Helvetica, sans-serif !important;
   }
 
   .no-print {
@@ -223,9 +224,7 @@ h1, h2, h3, h4, .brand-font {
   }
 
   .print-only {
-    display: block !important;
-    margin: 0 !important;
-    padding: 0 !important;
+    display: none !important;
   }
 
   .glass-card {
@@ -233,16 +232,43 @@ h1, h2, h3, h4, .brand-font {
     border: none !important;
     box-shadow: none !important;
     padding: 0 !important;
+    margin: 0 !important;
   }
 
   table {
     border-collapse: collapse !important;
     width: 100% !important;
+    margin-top: 10px !important;
+  }
+
+  tr {
+    page-break-inside: avoid !important;
   }
 
   th, td {
-    border: 1px solid #ddd !important;
-    padding: 8px !important;
-    color: #000 !important;
+    border: 1px solid #000000 !important;
+    padding: 6px 10px !important;
+    color: #000000 !important;
+    font-size: 10pt !important;
+    vertical-align: middle !important;
+  }
+
+  th {
+    background-color: #f1f5f9 !important;
+    color: #000000 !important;
+    font-weight: bold !important;
+    text-transform: uppercase !important;
+  }
+}
+
+/* Specific Thermal Label Page Size Override (Only when printing label modal) */
+@media print {
+  body.printing-labels {
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.printing-labels .print-only {
+    display: block !important;
   }
 }

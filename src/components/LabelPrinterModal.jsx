@@ -459,7 +459,11 @@ export default function LabelPrinterModal({ isOpen, onClose, initialProducts = [
 
   // Trigger Native Browser Print Dialog
   const handlePrint = () => {
+    document.body.classList.add('printing-labels');
     window.print();
+    setTimeout(() => {
+      document.body.classList.remove('printing-labels');
+    }, 1000);
   };
 
   return (
