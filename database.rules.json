@@ -1,0 +1,8 @@
+{
+  "rules": {
+    "surtido": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    }
+  }
+}
