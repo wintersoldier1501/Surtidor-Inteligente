@@ -1,10 +1,10 @@
 import React from 'react';
-import { Sparkles, Package, Hammer, Upload, Gem, Layers, Warehouse, Lock, Tag } from 'lucide-react';
+import { Package, Hammer, Upload, Warehouse, Tag, Cloud, RefreshCw, AlertCircle } from 'lucide-react';
 
-export default function Navbar({ activeTab, setActiveTab, stats, onLock }) {
+export default function Navbar({ activeTab, setActiveTab, stats, syncStatus = 'synced' }) {
   return (
     <header className="no-print" style={{ background: '#000000', borderBottom: '1px solid var(--border-color)', position: 'sticky', top: 0, zIndex: 100 }}>
-      <div style={{ maxWidth: '1400px', margin: '0 auto', padding: '14px 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '20px' }}>
+      <div style={{ maxWidth: '1400px', margin: '0 auto', padding: '14px 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '20px', flexWrap: 'wrap' }}>
         
         {/* Brand Logo */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexShrink: 0 }}>
@@ -36,7 +36,7 @@ export default function Navbar({ activeTab, setActiveTab, stats, onLock }) {
         </div>
 
         {/* Navigation Tabs */}
-        <nav style={{ display: 'flex', gap: '6px', background: '#0d0d0d', padding: '5px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-color)', flexShrink: 0 }}>
+        <nav style={{ display: 'flex', gap: '6px', background: '#0d0d0d', padding: '5px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-color)', flexShrink: 0, flexWrap: 'wrap' }}>
           <button
             className={`btn ${activeTab === 'surtidor' ? 'btn-gold' : 'btn-outline'}`}
             onClick={() => setActiveTab('surtidor')}
@@ -94,23 +94,53 @@ export default function Navbar({ activeTab, setActiveTab, stats, onLock }) {
           </button>
         </nav>
 
-        {/* Info Badges (Always at the far right end) */}
+        {/* Info Badges & Live Cloud Sync Indicator */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexShrink: 0, marginLeft: 'auto' }}>
+          <div
+            title={
+              syncStatus === 'synced'
+                ? 'Sincronizado en tiempo real con Firebase Cloud'
+                : syncStatus === 'saving'
+                ? 'Guardando cambios en la nube...'
+                : syncStatus === 'error'
+                ? 'Sin conexión a la nube (guardado localmente)'
+                : 'Conectando con la nube...'
+            }
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '5px 10px',
+              borderRadius: '20px',
+              fontSize: '0.72rem',
+              fontWeight: '600',
+              background: syncStatus === 'error' ? 'rgba(239, 68, 68, 0.12)' : 'rgba(52, 211, 153, 0.1)',
+              border: `1px solid ${syncStatus === 'error' ? 'rgba(239, 68, 68, 0.3)' : 'rgba(52, 211, 153, 0.25)'}`,
+              color: syncStatus === 'error' ? '#f87171' : '#34d399'
+            }}
+          >
+            {syncStatus === 'saving' || syncStatus === 'connecting' ? (
+              <RefreshCw size={13} className="spin" />
+            ) : syncStatus === 'error' ? (
+              <AlertCircle size={13} />
+            ) : (
+              <Cloud size={13} />
+            )}
+            <span>
+              {syncStatus === 'saving'
+                ? 'Guardando...'
+                : syncStatus === 'connecting'
+                ? 'Conectando...'
+                : syncStatus === 'error'
+                ? 'Modo Local'
+                : 'En línea'}
+            </span>
+          </div>
+
           <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', textAlign: 'right', lineHeight: '1.4' }}>
             <div>Sucursal Matriz: <strong style={{ color: '#fff' }}>Vista Hermosa</strong></div>
             <div>Destino Surtido: <strong style={{ color: 'var(--gold-primary)' }}>Paseo Durango</strong></div>
           </div>
-          {onLock && (
-            <button
-              className="btn btn-outline"
-              onClick={onLock}
-              style={{ padding: '6px 10px', fontSize: '0.75rem', borderColor: 'rgba(239, 68, 68, 0.4)', color: '#f87171' }}
-              title="Bloquear el sistema con PIN"
-            >
-              <Lock size={14} />
-              <span>Bloquear</span>
-            </button>
-          )}
         </div>
 
       </div>

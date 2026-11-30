@@ -1,7 +1,16 @@
 import React, { useState, useMemo } from 'react';
-import { Search, Filter, Hammer, Image as ImageIcon, Edit2, CheckCircle2, XCircle, Trash2, Star } from 'lucide-react';
+import { Search, Hammer, Image as ImageIcon, Edit2, Trash2, Star } from 'lucide-react';
 
-export default function CatalogView({ products, onToggleTaller, onOpenImageModal, onSyncCatalogPhotos, onDeleteProduct, onToggleNoSurtirPaseo, onToggleDesactivado, onToggleEstrella }) {
+export default function CatalogView({
+  products,
+  onToggleTaller,
+  onOpenImageModal,
+  onSyncCatalogPhotos,
+  onDeleteProduct,
+  onToggleNoSurtirPaseo,
+  onToggleDesactivado,
+  onToggleEstrella
+}) {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('Todas');
   const [tallerFilter, setTallerFilter] = useState('Todos'); // 'Todos', 'SoloTaller', 'NoTaller'
@@ -11,6 +20,33 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
   const [syncing, setSyncing] = useState(false);
   const [syncMsg, setSyncMsg] = useState(null);
   const pageSize = 50;
+
+  // Memoized summary counts (avoids 6x array scans on every keystroke)
+  const summaryCounts = useMemo(() => {
+    let withPhotos = 0;
+    let taller = 0;
+    let activos = 0;
+    let estrellas = 0;
+
+    for (let i = 0; i < products.length; i++) {
+      const p = products[i];
+      if (p.imagen) withPhotos++;
+      if (p.esTaller) taller++;
+      if (!p.desactivado) activos++;
+      if (p.esEstrella) estrellas++;
+    }
+
+    return {
+      total: products.length,
+      withPhotos,
+      taller,
+      proveedor: products.length - taller,
+      activos,
+      desactivados: products.length - activos,
+      estrellas,
+      normales: products.length - estrellas
+    };
+  }, [products]);
 
   const handleSync = async () => {
     setSyncing(true);
@@ -22,15 +58,18 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
       setSyncMsg({ type: 'success', text: `¡Se vincularon ${res.count} nuevas fotografías del catálogo web!` });
       setTimeout(() => setSyncMsg(null), 5000);
     } else {
-      setSyncMsg({ type: 'success', text: `¡Todas las fotografías están al día! (Las 2,274 fotos del catálogo web ya se encuentran sincronizadas)` });
+      setSyncMsg({
+        type: 'success',
+        text: `¡Todas las fotografías están al día! (${summaryCounts.withPhotos.toLocaleString('es-MX')} fotos vinculadas actualmente)`
+      });
       setTimeout(() => setSyncMsg(null), 5000);
     }
   };
 
   const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
-      const q = searchQuery.trim().toLowerCase();
-      const matchSearch = !q || p.sku.toLowerCase().includes(q) || p.nombre.toLowerCase().includes(q);
+      const matchSearch = !q || (p.sku && p.sku.toLowerCase().includes(q)) || (p.nombre && p.nombre.toLowerCase().includes(q));
       const matchCat = categoryFilter === 'Todas' || p.categoria === categoryFilter;
       const matchTaller =
         tallerFilter === 'Todos' ||
@@ -49,16 +88,15 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
     });
   }, [products, searchQuery, categoryFilter, tallerFilter, statusFilter, prioridadFilter]);
 
-  const paginatedProducts = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return filteredProducts.slice(start, start + pageSize);
-  }, [filteredProducts, page]);
-
   const totalPages = Math.ceil(filteredProducts.length / pageSize) || 1;
+  const currentPage = Math.min(page, totalPages);
+
+  const paginatedProducts = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredProducts.slice(start, start + pageSize);
+  }, [filteredProducts, currentPage]);
 
   const categories = ['Todas', 'Aretes', 'Collares', 'Pulseras', 'Anillos', 'Dijes', 'Charms', 'Otros'];
-
-  const productsWithPhotos = useMemo(() => products.filter(p => p.imagen).length, [products]);
 
   return (
     <div className="animate-fade-in" style={{ maxWidth: '1400px', margin: '0 auto', padding: '24px 16px' }}>
@@ -68,7 +106,7 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
         <div>
           <h2 style={{ fontSize: '1.8rem', color: '#fff' }}>Catálogo Maestro de Productos Accesorizate</h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem' }}>
-            Explora los {products.length} productos registrados (<strong>{productsWithPhotos} fotos vinculadas</strong>).
+            Explora los {summaryCounts.total.toLocaleString('es-MX')} productos registrados (<strong>{summaryCounts.withPhotos.toLocaleString('es-MX')} fotos vinculadas</strong>).
           </p>
         </div>
 
@@ -99,7 +137,7 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
               <input
                 type="text"
                 className="input-field"
-                placeholder="Buscar por código (ej: AX056, AX100) o descripción..."
+                placeholder="Buscar por código (ej: AX056, AX1741) o descripción..."
                 value={searchQuery}
                 onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
                 style={{ paddingLeft: '38px' }}
@@ -133,8 +171,8 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
               onChange={(e) => { setTallerFilter(e.target.value); setPage(1); }}
             >
               <option value="Todos">Todos los Productos</option>
-              <option value="SoloTaller">🔨 Solo Piezas de Taller ({products.filter(p => p.esTaller).length})</option>
-              <option value="NoTaller">📦 Piezas de Proveedor ({products.filter(p => !p.esTaller).length})</option>
+              <option value="SoloTaller">🔨 Solo Piezas de Taller ({summaryCounts.taller})</option>
+              <option value="NoTaller">📦 Piezas de Proveedor ({summaryCounts.proveedor})</option>
             </select>
           </div>
 
@@ -148,9 +186,9 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
               value={statusFilter}
               onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
             >
-              <option value="activos">🟢 Solo Activos ({products.filter(p => !p.desactivado).length})</option>
-              <option value="desactivados">🔴 Solo Desactivados ({products.filter(p => p.desactivado).length})</option>
-              <option value="todos">👁️ Mostrar Todos ({products.length})</option>
+              <option value="activos">🟢 Solo Activos ({summaryCounts.activos})</option>
+              <option value="desactivados">🔴 Solo Desactivados ({summaryCounts.desactivados})</option>
+              <option value="todos">👁️ Mostrar Todos ({summaryCounts.total})</option>
             </select>
           </div>
 
@@ -165,8 +203,8 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
               onChange={(e) => { setPrioridadFilter(e.target.value); setPage(1); }}
             >
               <option value="todos">👁️ Todos los Productos</option>
-              <option value="estrellas">⭐ Solo Productos Estrella ({products.filter(p => p.esEstrella).length})</option>
-              <option value="normales">📦 Productos Normales ({products.filter(p => !p.esEstrella).length})</option>
+              <option value="estrellas">⭐ Solo Productos Estrella ({summaryCounts.estrellas})</option>
+              <option value="normales">📦 Productos Normales ({summaryCounts.normales})</option>
             </select>
           </div>
 
@@ -196,7 +234,7 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
             <tbody>
               {paginatedProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={11} style={{ textAlign: 'center', padding: '36px', color: 'var(--text-muted)' }}>
+                  <td colSpan={12} style={{ textAlign: 'center', padding: '36px', color: 'var(--text-muted)' }}>
                     No se encontraron productos con los filtros aplicados.
                   </td>
                 </tr>
@@ -222,7 +260,7 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
                         }}
                       >
                         {item.imagen ? (
-                          <img src={item.imagen} alt={item.nombre} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          <img src={item.imagen} alt={item.nombre} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                         ) : (
                           <ImageIcon size={18} color="var(--text-muted)" />
                         )}
@@ -231,7 +269,10 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
 
                     {/* SKU */}
                     <td style={{ padding: '12px 16px', fontWeight: '700', color: 'var(--gold-primary)', fontFamily: 'monospace' }}>
-                      {item.sku}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span>{item.sku}</span>
+                        {item.esEstrella && <span title="Producto Estrella / Top Ventas">⭐</span>}
+                      </div>
                     </td>
 
                     {/* Nombre */}
@@ -250,7 +291,7 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
                     </td>
 
                     {/* Stock General */}
-                    <td style={{ padding: '12px 16px', textAlign: 'center', color: item.stockGeneral > 0 ? '#34d399' : 'var(--text-muted)' }}>
+                    <td style={{ padding: '12px 16px', textAlign: 'center', color: item.stockGeneral > 0 ? '#34d399' : 'var(--text-muted)', fontWeight: item.stockGeneral > 0 ? '600' : '400' }}>
                       {item.stockGeneral}
                     </td>
 
@@ -260,7 +301,7 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
                     </td>
 
                     {/* Stock Paseo */}
-                    <td style={{ padding: '12px 16px', textAlign: 'center', color: item.stockPaseo === 0 ? '#f87171' : '#fff' }}>
+                    <td style={{ padding: '12px 16px', textAlign: 'center', color: item.stockPaseo <= 0 ? '#f87171' : '#fff', fontWeight: item.stockPaseo <= 0 ? '600' : '400' }}>
                       {item.stockPaseo}
                     </td>
 
@@ -322,7 +363,7 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
                             cursor: 'pointer',
                             transition: 'all 0.2s'
                           }}
-                          title={item.esEstrella ? "Producto Estrella (Prioridad Top) - Clic para quitar" : "Marcar como Producto Estrella"}
+                          title={item.esEstrella ? 'Producto Estrella (Prioridad Top) - Clic para quitar' : 'Marcar como Producto Estrella'}
                         >
                           <Star size={16} fill={item.esEstrella ? 'var(--gold-primary)' : 'none'} color={item.esEstrella ? 'var(--gold-primary)' : 'var(--text-muted)'} />
                         </button>
@@ -357,7 +398,7 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
         </div>
 
         {/* Pagination controls */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '20px', paddingTop: '16px', borderTop: '1px solid var(--border-color)', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginTop: '20px', paddingTop: '16px', borderTop: '1px solid var(--border-color)', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
           <div>
             Mostrando <strong>{paginatedProducts.length}</strong> de <strong>{filteredProducts.length}</strong> productos filtrados
           </div>
@@ -366,17 +407,17 @@ export default function CatalogView({ products, onToggleTaller, onOpenImageModal
             <button
               className="btn btn-secondary"
               onClick={() => setPage(p => Math.max(1, p - 1))}
-              disabled={page === 1}
-              style={{ padding: '4px 12px', opacity: page === 1 ? 0.5 : 1 }}
+              disabled={currentPage === 1}
+              style={{ padding: '4px 12px', opacity: currentPage === 1 ? 0.5 : 1 }}
             >
               Anterior
             </button>
-            <span>Página <strong>{page}</strong> de {totalPages}</span>
+            <span>Página <strong>{currentPage}</strong> de {totalPages}</span>
             <button
               className="btn btn-secondary"
               onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-              disabled={page === totalPages}
-              style={{ padding: '4px 12px', opacity: page === totalPages ? 0.5 : 1 }}
+              disabled={currentPage === totalPages}
+              style={{ padding: '4px 12px', opacity: currentPage === totalPages ? 0.5 : 1 }}
             >
               Siguiente
             </button>

@@ -1,17 +1,75 @@
 import React, { useState, useMemo } from 'react';
-import { Warehouse, Printer, Copy, Check, Filter, Hammer, PackageCheck, AlertTriangle, Image as ImageIcon, Search, Star, Tag } from 'lucide-react';
+import { Warehouse, Printer, Copy, Check, Hammer, PackageCheck, AlertTriangle, Image as ImageIcon, Search, Star, RotateCcw } from 'lucide-react';
 import LabelPrinterModal from './LabelPrinterModal';
 
-export default function RestockDashboard({ products, onOpenImageModal, onToggleNoSurtirPaseo, onToggleEstrella }) {
+const PICKED_STORAGE_KEY = 'accesorizate_picked_skus_v1';
+
+export default function RestockDashboard({
+  products,
+  estrellaThreshold = 8,
+  onChangeEstrellaThreshold,
+  onOpenImageModal,
+  onToggleNoSurtirPaseo,
+  onToggleEstrella
+}) {
   const [paseoThreshold, setPaseoThreshold] = useState(0); // 0 means Paseo stock == 0
   const [selectedCategory, setSelectedCategory] = useState('Todas');
   const [searchQuery, setSearchQuery] = useState('');
   const [prioridadFilter, setPrioridadFilter] = useState('todas'); // 'todas', 'estrellas', 'normales'
   const [activeSubTab, setActiveSubTab] = useState('general'); // 'general', 'taller', 'agotados'
   const [omitExcluidos, setOmitExcluidos] = useState(true);
+  const [includePausedTaller, setIncludePausedTaller] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
   const [showLabelModal, setShowLabelModal] = useState(false);
-  const [selectedSkusForLabels, setSelectedSkusForLabels] = useState([]);
+
+  // Track items already physically picked from Almacén General during a restock session
+  const [pickedSkus, setPickedSkus] = useState(() => {
+    try {
+      const saved = localStorage.getItem(PICKED_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const pickedSet = useMemo(() => new Set(pickedSkus), [pickedSkus]);
+
+  const togglePickedSku = (sku) => {
+    setPickedSkus(prev => {
+      const exists = prev.includes(sku);
+      const next = exists ? prev.filter(s => s !== sku) : [...prev, sku];
+      try {
+        localStorage.setItem(PICKED_STORAGE_KEY, JSON.stringify(next));
+      } catch (e) {
+        console.warn('Error saving picked state:', e);
+      }
+      return next;
+    });
+  };
+
+  const clearPickedSkus = () => {
+    setPickedSkus([]);
+    try {
+      localStorage.removeItem(PICKED_STORAGE_KEY);
+    } catch (e) {
+      console.warn('Error clearing picked state:', e);
+    }
+  };
+
+  // Calculate suggested units to send to Paseo Durango
+  const getSuggestedQty = (item) => {
+    const currentPaseo = Math.max(0, Number(item.stockPaseo) || 0);
+    const availableGen = Math.max(0, Number(item.stockGeneral) || 0);
+
+    if (item.esEstrella) {
+      const target = estrellaThreshold >= 999 ? Math.max(currentPaseo + 3, 6) : Math.max(estrellaThreshold + 1, 5);
+      const needed = Math.max(2, target - currentPaseo);
+      return availableGen > 0 ? Math.min(availableGen, needed) : needed;
+    }
+
+    const baseNeed = Math.max(1, (paseoThreshold + 2) - currentPaseo);
+    return availableGen > 0 ? Math.min(availableGen, Math.min(2, baseNeed)) : 2;
+  };
 
   // Compute items that require restocking for Paseo Durango
   const restockAnalysis = useMemo(() => {
@@ -19,19 +77,25 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
       if (p.desactivado) return false;
       if (omitExcluidos && p.noSurtirPaseo) return false;
 
-      // 🌟 REGLA DE PRODUCTO ESTRELLA / TOP VENTAS:
-      // Si el producto está marcado como Estrella y en Paseo hay 4 o menos piezas, ¡SIEMPRE ENTRA A SURTIDO!
-      if (p.esEstrella && p.stockPaseo <= 4) return true;
+      // 🌟 REGLA DE PRODUCTO ESTRELLA / TOP VENTAS CONFIGURABLE:
+      if (p.esEstrella) {
+        if (estrellaThreshold >= 999) {
+          // Modo "Siempre pedir si hay en Almacén General" (o <= 4 si es para fabricar)
+          if (p.stockGeneral > 0 || p.stockPaseo <= 4) return true;
+        } else if (p.stockPaseo <= estrellaThreshold) {
+          return true;
+        }
+      }
 
-      // Regla estándar: comparar contra el umbral seleccionado (0, 1 o 2 piezas)
+      // Regla estándar: comparar contra el umbral seleccionado (0, 1, 2, 3 o 4 piezas)
       return p.stockPaseo <= paseoThreshold;
     });
 
-    // Apply category, search, exclusion & priority filters
+    // Apply category, search & priority filters
     const filtered = itemsToRestock.filter(p => {
       const matchCat = selectedCategory === 'Todas' || p.categoria === selectedCategory;
       const q = searchQuery.trim().toLowerCase();
-      const matchQuery = !q || p.sku.toLowerCase().includes(q) || p.nombre.toLowerCase().includes(q);
+      const matchQuery = !q || (p.sku && p.sku.toLowerCase().includes(q)) || (p.nombre && p.nombre.toLowerCase().includes(q));
       const matchPrioridad =
         prioridadFilter === 'todas' ||
         (prioridadFilter === 'estrellas' && p.esEstrella) ||
@@ -40,24 +104,39 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
       return matchCat && matchQuery && matchPrioridad;
     });
 
-    // Sorter: Los Productos Estrella SIEMPRE aparecen HASTA ARRIBA de las listas de surtido
+    // Sorter: Productos Estrella primero, y en Almacén General los no surtidos arriba
     const starSort = (a, b) => {
       if (a.esEstrella && !b.esEstrella) return -1;
       if (!a.esEstrella && b.esEstrella) return 1;
-      return 0;
+      return String(a.sku || '').localeCompare(String(b.sku || ''));
     };
 
     // 1. From Almacen General (General > 0)
     const surtirGeneral = filtered.filter(p => p.stockGeneral > 0).sort(starSort);
 
-    // 2. Taller Order (General == 0 && esTaller)
-    const ordenTaller = filtered.filter(p => p.stockGeneral <= 0 && p.esTaller).sort(starSort);
+    // 2. Taller Order (General == 0 && esTaller) -> Por defecto excluye Pausadas sin material y Descontinuadas
+    const allTallerCandidates = filtered.filter(p => p.stockGeneral <= 0 && p.esTaller);
+    const omittedTallerCount = allTallerCandidates.filter(
+      p => p.estadoTaller === 'sin_material' || p.estadoTaller === 'desactivado'
+    ).length;
+
+    const ordenTaller = (
+      includePausedTaller
+        ? allTallerCandidates
+        : allTallerCandidates.filter(p => (p.estadoTaller || 'disponible') === 'disponible')
+    ).sort(starSort);
 
     // 3. Out of stock (General == 0 && !esTaller)
     const agotados = filtered.filter(p => p.stockGeneral <= 0 && !p.esTaller).sort(starSort);
 
-    return { surtirGeneral, ordenTaller, agotados, totalNeedingRestock: itemsToRestock.length };
-  }, [products, paseoThreshold, selectedCategory, searchQuery, omitExcluidos, prioridadFilter]);
+    return {
+      surtirGeneral,
+      ordenTaller,
+      omittedTallerCount,
+      agotados,
+      totalNeedingRestock: itemsToRestock.length
+    };
+  }, [products, paseoThreshold, estrellaThreshold, selectedCategory, searchQuery, omitExcluidos, prioridadFilter, includePausedTaller]);
 
   const handlePrint = () => {
     window.print();
@@ -70,17 +149,21 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
     if (activeSubTab === 'general') {
       text += `*📦 1. PIEZAS A TOMAR DE ALMACÉN GENERAL (${restockAnalysis.surtirGeneral.length} artículos):*\n`;
       restockAnalysis.surtirGeneral.forEach((item, idx) => {
-        text += `${idx + 1}. [${item.sku}] ${item.nombre}\n   • Hay en Almacén: ${item.stockGeneral} | Sugerido: 1 o 2 pzas\n`;
+        const sug = getSuggestedQty(item);
+        const topBadge = item.esEstrella ? ' ⭐ TOP' : '';
+        text += `${idx + 1}. [${item.sku}]${topBadge} ${item.nombre}\n   • En Paseo: ${item.stockPaseo} | En General: ${item.stockGeneral} | Enviar: ${sug} pza(s)\n`;
       });
     } else if (activeSubTab === 'taller') {
-      text += `*🔨 2. ORDEN DE TRABAJO PARA TALLER (${restockAnalysis.ordenTaller.length} artículos):*\n`;
+      text += `*🔨 2. ORDEN DE FABRICACIÓN PARA TALLER (${restockAnalysis.ordenTaller.length} artículos):*\n`;
       restockAnalysis.ordenTaller.forEach((item, idx) => {
-        text += `${idx + 1}. [${item.sku}] ${item.nombre}\n   • En Paseo: ${item.stockPaseo} | Taller Fabricar\n`;
+        const topBadge = item.esEstrella ? ' ⭐ TOP' : '';
+        text += `${idx + 1}. [${item.sku}]${topBadge} ${item.nombre}\n   • En Paseo: ${item.stockPaseo} | Fabricar: ${getSuggestedQty(item)} pza(s)\n`;
       });
     } else {
-      text += `*🔴 3. ARTÍCULOS AGOTADOS (${restockAnalysis.agotados.length} artículos):*\n`;
+      text += `*🔴 3. ARTÍCULOS AGOTADOS DE PROVEEDOR (${restockAnalysis.agotados.length} artículos):*\n`;
       restockAnalysis.agotados.forEach((item, idx) => {
-        text += `${idx + 1}. [${item.sku}] ${item.nombre}\n`;
+        const topBadge = item.esEstrella ? ' ⭐ TOP' : '';
+        text += `${idx + 1}. [${item.sku}]${topBadge} ${item.nombre}\n`;
       });
     }
 
@@ -90,6 +173,8 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
   };
 
   const categories = ['Todas', 'Aretes', 'Collares', 'Pulseras', 'Anillos', 'Dijes', 'Charms', 'Otros'];
+  const currentList = getCurrentList(activeSubTab, restockAnalysis);
+  const pickedInCurrentGeneral = restockAnalysis.surtirGeneral.filter(item => pickedSet.has(item.sku)).length;
 
   return (
     <div className="animate-fade-in" style={{ maxWidth: '1400px', margin: '0 auto', padding: '24px 16px' }}>
@@ -102,7 +187,7 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
             Surtidor entre Almacenes
           </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem' }}>
-            Orden y Producción de Almacén General y Taller.
+            Orden y Producción de Almacén General y Taller hacia Paseo Durango.
           </p>
         </div>
 
@@ -122,12 +207,12 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
 
       {/* Filter Toolbar */}
       <div className="glass-card no-print" style={{ marginBottom: '24px', padding: '18px 24px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px', alignItems: 'center' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))', gap: '16px', alignItems: 'center' }}>
           
           {/* Paseo Stock Criterion Dropdown */}
           <div>
-            <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--gold-primary)', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
-              CRITERIO DE REPOSICIÓN EN PASEO:
+            <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--gold-primary)', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
+              CRITERIO STOCK NORMAL EN PASEO:
             </label>
             <select
               className="input-field"
@@ -135,17 +220,36 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
               onChange={(e) => setPaseoThreshold(Number(e.target.value))}
               style={{ width: '100%' }}
             >
-              <option value={0}>Surtir cuando existan 0 piezas en Paseo (Stock Agotado)</option>
-              <option value={1}>Surtir cuando existan 1 o menos piezas en Paseo</option>
-              <option value={2}>Surtir cuando existan 2 o menos piezas en Paseo</option>
-              <option value={3}>Surtir cuando existan 3 o menos piezas en Paseo</option>
-              <option value={4}>Surtir cuando existan 4 o menos piezas en Paseo</option>
+              <option value={0}>Surtir con 0 piezas en Paseo (Agotado)</option>
+              <option value={1}>Surtir con 1 o menos piezas en Paseo</option>
+              <option value={2}>Surtir con 2 o menos piezas en Paseo</option>
+              <option value={3}>Surtir con 3 o menos piezas en Paseo</option>
+              <option value={4}>Surtir con 4 o menos piezas en Paseo</option>
+            </select>
+          </div>
+
+          {/* Estrella / Top Ventas Threshold Dropdown */}
+          <div>
+            <label style={{ display: 'block', fontSize: '0.75rem', color: '#fbbf24', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
+              ⭐ REGLA PRODUCTOS TOP VENTAS:
+            </label>
+            <select
+              className="input-field"
+              value={estrellaThreshold}
+              onChange={(e) => onChangeEstrellaThreshold && onChangeEstrellaThreshold(Number(e.target.value))}
+              style={{ width: '100%', borderColor: 'rgba(251, 191, 36, 0.35)' }}
+            >
+              <option value={4}>⭐ Top: Surtir con 4 o menos en Paseo</option>
+              <option value={6}>⭐ Top: Surtir con 6 o menos en Paseo</option>
+              <option value={8}>⭐ Top: Surtir con 8 o menos en Paseo</option>
+              <option value={10}>⭐ Top: Surtir con 10 o menos en Paseo</option>
+              <option value={999}>⭐ Top: Siempre pedir si hay en Almacén</option>
             </select>
           </div>
 
           {/* Exclusion Filter Dropdown */}
           <div>
-            <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--gold-primary)', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
+            <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--gold-primary)', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
               FILTRO DE EXCLUSIONES:
             </label>
             <select
@@ -154,14 +258,14 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
               onChange={(e) => setOmitExcluidos(e.target.value === 'omitir')}
               style={{ width: '100%' }}
             >
-              <option value="omitir">🚫 Omitir no vendibles en Paseo Durango</option>
+              <option value="omitir">🚫 Omitir no vendibles en Paseo</option>
               <option value="mostrar">👁️ Mostrar todos los productos</option>
             </select>
           </div>
 
           {/* Category Dropdown */}
           <div>
-            <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--gold-primary)', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
+            <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--gold-primary)', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
               CATEGORÍA:
             </label>
             <select
@@ -178,7 +282,7 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
 
           {/* Priority Star Filter Dropdown */}
           <div>
-            <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--gold-primary)', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
+            <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--gold-primary)', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
               PRIORIDAD REPOSICIÓN:
             </label>
             <select
@@ -188,20 +292,20 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
               style={{ width: '100%' }}
             >
               <option value="todas">👁️ Mostrar Todo el Surtido</option>
-              <option value="estrellas">⭐ Solo Productos Estrella / Prioridad Top</option>
-              <option value="normales">📦 Productos Normales</option>
+              <option value="estrellas">⭐ Solo Productos Top Ventas</option>
+              <option value="normales">📦 Solo Productos Normales</option>
             </select>
           </div>
 
           {/* Search Input */}
           <div>
-            <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--gold-primary)', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
+            <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--gold-primary)', fontWeight: 'bold', marginBottom: '6px', letterSpacing: '0.5px' }}>
               BUSCAR PIEZA O CÓDIGO:
             </label>
             <div style={{ position: 'relative' }}>
               <input
                 type="text"
-                placeholder="Ej. AX056, Aretes..."
+                placeholder="Ej. AX1741, Aretes..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="input-field"
@@ -223,7 +327,7 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
           className={`stat-card ${activeSubTab === 'general' ? 'active' : ''}`}
           style={{
             cursor: 'pointer',
-            padding: '22px 24px 22px 24px',
+            padding: '22px 24px',
             borderRadius: '16px',
             border: activeSubTab === 'general' ? '2px solid #34d399' : '1px solid var(--border-color)',
             background: activeSubTab === 'general' ? 'rgba(52, 211, 153, 0.05)' : 'var(--bg-card)',
@@ -241,11 +345,11 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
               <PackageCheck color="#34d399" size={24} />
             </div>
             <div style={{ fontSize: '2.4rem', fontWeight: 'bold', color: '#fff', marginBottom: '6px' }}>
-              {restockAnalysis.surtirGeneral.length} <span style={{ fontSize: '1rem', color: 'var(--text-muted)', fontWeight: 'normal' }}>piezas</span>
+              {restockAnalysis.surtirGeneral.length} <span style={{ fontSize: '1rem', color: 'var(--text-muted)', fontWeight: 'normal' }}>modelos</span>
             </div>
           </div>
           <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '10px', lineHeight: '1.4' }}>
-            Listas para recoger del Almacén General en Vista Hermosa.
+            Listos para recoger del Almacén General en Vista Hermosa.
           </p>
         </div>
 
@@ -255,7 +359,7 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
           className={`stat-card ${activeSubTab === 'taller' ? 'active' : ''}`}
           style={{
             cursor: 'pointer',
-            padding: '22px 24px 22px 24px',
+            padding: '22px 24px',
             borderRadius: '16px',
             border: activeSubTab === 'taller' ? '2px solid #c084fc' : '1px solid var(--border-color)',
             background: activeSubTab === 'taller' ? 'rgba(192, 132, 252, 0.05)' : 'var(--bg-card)',
@@ -273,11 +377,11 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
               <Hammer color="#c084fc" size={24} />
             </div>
             <div style={{ fontSize: '2.4rem', fontWeight: 'bold', color: '#fff', marginBottom: '6px' }}>
-              {restockAnalysis.ordenTaller.length} <span style={{ fontSize: '1rem', color: 'var(--text-muted)', fontWeight: 'normal' }}>piezas</span>
+              {restockAnalysis.ordenTaller.length} <span style={{ fontSize: '1rem', color: 'var(--text-muted)', fontWeight: 'normal' }}>disponibles</span>
             </div>
           </div>
           <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '10px', lineHeight: '1.4' }}>
-            En 0 en Almacén General, pero etiquetadas como <strong>Procedencia Taller</strong>.
+            En 0 en Almacén General y con material <strong>disponible en Taller</strong>.
           </p>
         </div>
 
@@ -287,7 +391,7 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
           className={`stat-card ${activeSubTab === 'agotados' ? 'active' : ''}`}
           style={{
             cursor: 'pointer',
-            padding: '22px 24px 22px 24px',
+            padding: '22px 24px',
             borderRadius: '16px',
             border: activeSubTab === 'agotados' ? '2px solid #f87171' : '1px solid var(--border-color)',
             background: activeSubTab === 'agotados' ? 'rgba(248, 113, 113, 0.05)' : 'var(--bg-card)',
@@ -305,7 +409,7 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
               <AlertTriangle color="#f87171" size={24} />
             </div>
             <div style={{ fontSize: '2.4rem', fontWeight: 'bold', color: '#fff', marginBottom: '6px' }}>
-              {restockAnalysis.agotados.length} <span style={{ fontSize: '1rem', color: 'var(--text-muted)', fontWeight: 'normal' }}>piezas</span>
+              {restockAnalysis.agotados.length} <span style={{ fontSize: '1rem', color: 'var(--text-muted)', fontWeight: 'normal' }}>modelos</span>
             </div>
           </div>
           <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '10px', lineHeight: '1.4' }}>
@@ -318,7 +422,7 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
       <div className="glass-card">
         
         {/* Table Header / Subtab Title */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '16px', borderBottom: '1px solid var(--border-color)', marginBottom: '16px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', paddingBottom: '16px', borderBottom: '1px solid var(--border-color)', marginBottom: '16px' }}>
           <div>
             <h3 style={{ fontSize: '1.25rem', color: '#fff', display: 'flex', alignItems: 'center', gap: '10px' }}>
               {activeSubTab === 'general' && <><PackageCheck color="#34d399" /> Lista 1: Tomar de Almacén General ({restockAnalysis.surtirGeneral.length})</>}
@@ -326,10 +430,36 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
               {activeSubTab === 'agotados' && <><AlertTriangle color="#f87171" /> Lista 3: Piezas Agotadas de Proveedor ({restockAnalysis.agotados.length})</>}
             </h3>
           </div>
+
+          <div className="no-print" style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+            {activeSubTab === 'general' && pickedInCurrentGeneral > 0 && (
+              <button
+                className="btn btn-secondary"
+                onClick={clearPickedSkus}
+                style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                title="Desmarcar todas las piezas tomadas en esta sesión"
+              >
+                <RotateCcw size={14} />
+                <span>Reiniciar surtidos ({pickedInCurrentGeneral}/{restockAnalysis.surtirGeneral.length})</span>
+              </button>
+            )}
+
+            {activeSubTab === 'taller' && restockAnalysis.omittedTallerCount > 0 && (
+              <button
+                className="btn btn-secondary"
+                onClick={() => setIncludePausedTaller(prev => !prev)}
+                style={{ padding: '6px 12px', fontSize: '0.8rem', borderColor: includePausedTaller ? '#fbbf24' : 'var(--border-color)', color: includePausedTaller ? '#fbbf24' : 'var(--text-muted)' }}
+              >
+                {includePausedTaller
+                  ? `Ocultar ${restockAnalysis.omittedTallerCount} pausadas/descontinuadas`
+                  : `Se omitieron ${restockAnalysis.omittedTallerCount} pausadas/descontinuadas (Ver)`}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Table list */}
-        {getCurrentList(activeSubTab, restockAnalysis).length === 0 ? (
+        {currentList.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '48px 16px', color: 'var(--text-muted)' }}>
             <Check size={48} color="var(--gold-primary)" style={{ opacity: 0.5, marginBottom: '12px' }} />
             <p style={{ fontSize: '1.1rem' }}>No hay piezas en esta lista con los filtros seleccionados.</p>
@@ -345,142 +475,174 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
                   <th style={{ padding: '12px 16px' }}>Categoría</th>
                   <th style={{ padding: '12px 16px', textAlign: 'center' }}>Stock Paseo</th>
                   <th style={{ padding: '12px 16px', textAlign: 'center' }}>Almacén General</th>
+                  <th style={{ padding: '12px 16px', textAlign: 'center' }}>Sugerido</th>
                   <th style={{ padding: '12px 16px', textAlign: 'center' }}>Vista Hermosa</th>
                   <th style={{ padding: '12px 16px', textAlign: 'center' }}>Origen</th>
                   <th className="no-print" style={{ padding: '12px 16px', textAlign: 'right' }}>Acción</th>
                 </tr>
               </thead>
               <tbody>
-                {getCurrentList(activeSubTab, restockAnalysis).map((item) => (
-                  <tr key={item.sku} style={{ borderBottom: '1px solid var(--border-color)', transition: 'background 0.15s' }}>
-                    
-                    {/* Thumbnail / Image */}
-                    <td style={{ padding: '12px 16px' }}>
-                      <div
-                        onClick={() => onOpenImageModal(item)}
-                        style={{
-                          width: '44px',
-                          height: '44px',
-                          borderRadius: '8px',
-                          background: '#000000',
-                          border: '1px solid var(--border-color)',
-                          overflow: 'hidden',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        {item.imagen ? (
-                          <img src={item.imagen} alt={item.nombre} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                        ) : (
-                          <ImageIcon size={20} color="var(--text-muted)" />
-                        )}
-                      </div>
-                    </td>
+                {currentList.map((item) => {
+                  const isPicked = activeSubTab === 'general' && pickedSet.has(item.sku);
+                  const suggestedQty = getSuggestedQty(item);
 
-                    {/* SKU */}
-                    <td style={{ padding: '12px 16px', fontWeight: '700', color: 'var(--gold-primary)', fontFamily: 'monospace', fontSize: '0.95rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span>{item.sku}</span>
-                        {item.esEstrella && (
-                          <span className="badge badge-surtir" style={{ fontSize: '0.7rem', padding: '2px 8px', background: 'rgba(212, 175, 55, 0.2)', border: '1px solid var(--gold-primary)', color: 'var(--gold-primary)' }} title="Producto Estrella / Top Ventas">
-                            ⭐ TOP VENTAS
-                          </span>
-                        )}
-                      </div>
-                    </td>
-
-                    {/* Nombre */}
-                    <td style={{ padding: '12px 16px', color: '#fff', fontWeight: '500' }}>
-                      {item.nombre}
-                    </td>
-
-                    {/* Categoría */}
-                    <td style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>
-                      {item.categoria}
-                    </td>
-
-                    {/* Stock Paseo */}
-                    <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                      <span className="badge badge-danger">
-                        {item.stockPaseo} pza
-                      </span>
-                    </td>
-
-                    {/* Stock Almacén General */}
-                    <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                      {item.stockGeneral > 0 ? (
-                        <span className="badge badge-surtir">
-                          {item.stockGeneral} pzas
-                        </span>
-                      ) : (
-                        <span style={{ color: 'var(--text-muted)' }}>0</span>
-                      )}
-                    </td>
-
-                    {/* Stock Vista Hermosa */}
-                    <td style={{ padding: '12px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                      {item.stockVistaHermosa}
-                    </td>
-
-                    {/* Origen Tag */}
-                    <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                      {item.esTaller ? (
-                        item.estadoTaller === 'sin_material' ? (
-                          <span className="badge badge-warning" title={item.notaTaller || 'Falta material'}>
-                            ⚠️ PAUSADO ({item.notaTaller || 'Sin Insumo'})
-                          </span>
-                        ) : item.estadoTaller === 'desactivado' ? (
-                          <span className="badge badge-danger">
-                            🔴 DESCONTINUADO
-                          </span>
-                        ) : (
-                          <span className="badge badge-taller">
-                            <Hammer size={12} /> TALLER DISPONIBLE
-                          </span>
-                        )
-                      ) : (
-                        <span className="badge badge-warning">
-                          📦 PROVEEDOR
-                        </span>
-                      )}
-                    </td>
-
-                    {/* Action */}
-                    <td className="no-print" style={{ padding: '12px 16px', textAlign: 'right' }}>
-                      <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
-                        <button
-                          onClick={() => onToggleEstrella(item.sku)}
+                  return (
+                    <tr
+                      key={item.sku}
+                      style={{
+                        borderBottom: '1px solid var(--border-color)',
+                        transition: 'all 0.15s',
+                        opacity: isPicked ? 0.42 : 1,
+                        background: isPicked ? 'rgba(52, 211, 153, 0.04)' : 'transparent'
+                      }}
+                    >
+                      
+                      {/* Thumbnail / Image */}
+                      <td style={{ padding: '12px 16px' }}>
+                        <div
+                          onClick={() => onOpenImageModal(item)}
                           style={{
-                            padding: '6px',
-                            width: '32px',
-                            height: '32px',
+                            width: '44px',
+                            height: '44px',
                             borderRadius: '8px',
-                            border: item.esEstrella ? '1px solid var(--gold-primary)' : '1px solid rgba(255, 255, 255, 0.15)',
-                            background: item.esEstrella ? 'rgba(212, 175, 55, 0.25)' : 'rgba(255, 255, 255, 0.04)',
-                            display: 'inline-flex',
+                            background: '#000000',
+                            border: '1px solid var(--border-color)',
+                            overflow: 'hidden',
+                            display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            cursor: 'pointer',
-                            transition: 'all 0.2s'
+                            cursor: 'pointer'
                           }}
-                          title={item.esEstrella ? "Producto Estrella (Prioridad Top) - Clic para quitar" : "Marcar como Producto Estrella"}
                         >
-                          <Star size={16} fill={item.esEstrella ? 'var(--gold-primary)' : 'none'} color={item.esEstrella ? 'var(--gold-primary)' : 'var(--text-muted)'} />
-                        </button>
-                        <button
-                          className="btn btn-outline"
-                          onClick={() => onOpenImageModal(item)}
-                          style={{ padding: '4px 10px', fontSize: '0.75rem' }}
-                        >
-                          {item.imagen ? 'Foto' : '+ Foto'}
-                        </button>
-                      </div>
-                    </td>
+                          {item.imagen ? (
+                            <img src={item.imagen} alt={item.nombre} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          ) : (
+                            <ImageIcon size={20} color="var(--text-muted)" />
+                          )}
+                        </div>
+                      </td>
 
-                  </tr>
-                ))}
+                      {/* SKU */}
+                      <td style={{ padding: '12px 16px', fontWeight: '700', color: 'var(--gold-primary)', fontFamily: 'monospace', fontSize: '0.95rem', textDecoration: isPicked ? 'line-through' : 'none' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span>{item.sku}</span>
+                          {item.esEstrella && (
+                            <span className="badge badge-surtir" style={{ fontSize: '0.7rem', padding: '2px 8px', background: 'rgba(212, 175, 55, 0.2)', border: '1px solid var(--gold-primary)', color: 'var(--gold-primary)' }} title="Producto Estrella / Top Ventas">
+                              ⭐ TOP VENTAS
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Nombre */}
+                      <td style={{ padding: '12px 16px', color: '#fff', fontWeight: '500', textDecoration: isPicked ? 'line-through' : 'none' }}>
+                        {item.nombre}
+                      </td>
+
+                      {/* Categoría */}
+                      <td style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>
+                        {item.categoria}
+                      </td>
+
+                      {/* Stock Paseo */}
+                      <td style={{ padding: '12px 16px', textAlign: 'center' }}>
+                        <span className={`badge ${item.stockPaseo <= 0 ? 'badge-danger' : 'badge-warning'}`}>
+                          {item.stockPaseo} pza
+                        </span>
+                      </td>
+
+                      {/* Stock Almacén General */}
+                      <td style={{ padding: '12px 16px', textAlign: 'center' }}>
+                        {item.stockGeneral > 0 ? (
+                          <span className="badge badge-surtir">
+                            {item.stockGeneral} pzas
+                          </span>
+                        ) : (
+                          <span style={{ color: 'var(--text-muted)' }}>0</span>
+                        )}
+                      </td>
+
+                      {/* Cantidad Sugerida a Surtir / Fabricar */}
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: '700', color: '#fff' }}>
+                        {activeSubTab === 'agotados' ? '-' : `${suggestedQty} pza${suggestedQty > 1 ? 's' : ''}`}
+                      </td>
+
+                      {/* Stock Vista Hermosa */}
+                      <td style={{ padding: '12px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                        {item.stockVistaHermosa}
+                      </td>
+
+                      {/* Origen Tag */}
+                      <td style={{ padding: '12px 16px', textAlign: 'center' }}>
+                        {item.esTaller ? (
+                          item.estadoTaller === 'sin_material' ? (
+                            <span className="badge badge-warning" title={item.notaTaller || 'Falta material'}>
+                              ⚠️ PAUSADO ({item.notaTaller || 'Sin Insumo'})
+                            </span>
+                          ) : item.estadoTaller === 'desactivado' ? (
+                            <span className="badge badge-danger">
+                              🔴 DESCONTINUADO
+                            </span>
+                          ) : (
+                            <span className="badge badge-taller">
+                              <Hammer size={12} /> TALLER DISPONIBLE
+                            </span>
+                          )
+                        ) : (
+                          <span className="badge badge-warning">
+                            📦 PROVEEDOR
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Action */}
+                      <td className="no-print" style={{ padding: '12px 16px', textAlign: 'right' }}>
+                        <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
+                          {activeSubTab === 'general' && (
+                            <button
+                              onClick={() => togglePickedSku(item.sku)}
+                              className={`btn ${isPicked ? 'btn-gold' : 'btn-outline'}`}
+                              style={{ padding: '4px 10px', fontSize: '0.75rem' }}
+                              title={isPicked ? 'Ya tomado de almacén (Clic para desmarcar)' : 'Marcar como ya tomado de Almacén General'}
+                            >
+                              <Check size={13} />
+                              <span>{isPicked ? 'Tomado' : 'Tomar'}</span>
+                            </button>
+                          )}
+
+                          <button
+                            onClick={() => onToggleEstrella(item.sku)}
+                            style={{
+                              padding: '6px',
+                              width: '32px',
+                              height: '32px',
+                              borderRadius: '8px',
+                              border: item.esEstrella ? '1px solid var(--gold-primary)' : '1px solid rgba(255, 255, 255, 0.15)',
+                              background: item.esEstrella ? 'rgba(212, 175, 55, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: 'pointer',
+                              transition: 'all 0.2s'
+                            }}
+                            title={item.esEstrella ? 'Producto Estrella (Prioridad Top) - Clic para quitar' : 'Marcar como Producto Estrella'}
+                          >
+                            <Star size={16} fill={item.esEstrella ? 'var(--gold-primary)' : 'none'} color={item.esEstrella ? 'var(--gold-primary)' : 'var(--text-muted)'} />
+                          </button>
+
+                          <button
+                            className="btn btn-outline"
+                            onClick={() => onOpenImageModal(item)}
+                            style={{ padding: '4px 10px', fontSize: '0.75rem' }}
+                          >
+                            {item.imagen ? 'Foto' : '+ Foto'}
+                          </button>
+                        </div>
+                      </td>
+
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -492,11 +654,7 @@ export default function RestockDashboard({ products, onOpenImageModal, onToggleN
       <LabelPrinterModal
         isOpen={showLabelModal}
         onClose={() => setShowLabelModal(false)}
-        initialProducts={
-          selectedSkusForLabels.length > 0
-            ? products.filter(p => selectedSkusForLabels.includes(p.sku))
-            : getCurrentList(activeSubTab, restockAnalysis)
-        }
+        initialProducts={currentList}
         allProducts={products}
       />
 

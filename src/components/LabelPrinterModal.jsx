@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Tag, Printer, X, Plus, Trash2, Upload, Search, Check, AlertCircle, RefreshCw } from 'lucide-react';
 import JsBarcode from 'jsbarcode';
 import * as XLSX from 'xlsx';
@@ -63,8 +63,8 @@ export default function LabelPrinterModal({ isOpen, onClose, initialProducts = [
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const bstr = evt.target.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
+        const dataArr = new Uint8Array(evt.target.result);
+        const wb = XLSX.read(dataArr, { type: 'array' });
         const wsName = wb.SheetNames[0];
         const ws = wb.Sheets[wsName];
         const data = XLSX.utils.sheet_to_json(ws, { defval: '' });
@@ -90,7 +90,7 @@ export default function LabelPrinterModal({ isOpen, onClose, initialProducts = [
           };
 
           data.forEach(row => {
-            const sku = String(getValue(row, ['clave', 'sku', 'codigo', 'clavearticulo'])).trim();
+            const sku = String(getValue(row, ['clave', 'sku', 'codigo', 'clavearticulo'])).trim().toUpperCase();
             const nombre = String(getValue(row, ['nombredelarticulo', 'nombre', 'descripcion', 'producto', 'articulo'])).trim() || sku;
             
             // Look specifically for 'preciopublico' first so it doesn't accidentally grab 'preciomayoreo'
@@ -100,7 +100,7 @@ export default function LabelPrinterModal({ isOpen, onClose, initialProducts = [
             const copias = parseInt(getValue(row, ['cantidad', 'copias', 'cant']) || 1) || 1;
             const cat = String(getValue(row, ['categoria', 'cat'])).trim();
 
-            if (sku) {
+            if (sku && sku !== 'CLAVE') {
               newItems.push({
                 sku,
                 nombre,
@@ -128,9 +128,11 @@ export default function LabelPrinterModal({ isOpen, onClose, initialProducts = [
       } catch (err) {
         console.error('Error al leer Excel de etiquetas:', err);
         setExcelMsg({ type: 'error', text: 'Error al procesar el archivo Excel.' });
+      } finally {
+        e.target.value = '';
       }
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
   // Clear Saved Excel Catalog
@@ -145,8 +147,29 @@ export default function LabelPrinterModal({ isOpen, onClose, initialProducts = [
     }
   };
 
-  // Combined Catalog Search (allProducts + excelCatalog)
-  const combinedCatalog = [...excelCatalog, ...allProducts];
+  // Deduplicated Combined Catalog Search (merges live allProducts + saved excelCatalog without duplicate SKUs)
+  const combinedCatalog = useMemo(() => {
+    const map = new Map();
+    excelCatalog.forEach(item => {
+      const k = String(item.sku || '').trim().toUpperCase();
+      if (k) map.set(k, item);
+    });
+    allProducts.forEach(item => {
+      const k = String(item.sku || '').trim().toUpperCase();
+      if (!k) return;
+      const existing = map.get(k);
+      if (existing) {
+        map.set(k, {
+          ...existing,
+          ...item,
+          precioPublico: item.precioPublico > 0 ? item.precioPublico : (existing.precioPublico || existing.precio || 0)
+        });
+      } else {
+        map.set(k, item);
+      }
+    });
+    return Array.from(map.values());
+  }, [excelCatalog, allProducts]);
 
   // Add product from Catalog search
   const handleAddProductFromCatalog = (prod) => {
@@ -285,26 +308,26 @@ export default function LabelPrinterModal({ isOpen, onClose, initialProducts = [
     }
   };
 
-  // Generate Native TSPL Thermal Printer Code File (.prn)
-  const handleGenerateTSPL = () => {
-    if (activeQueue.length === 0) return;
-
+  // Shared calibrated TSPL builder (mathematically centered left description + right barcode/price)
+  const buildCalibratedTSPL = (queueItems) => {
     let tspl = 'SIZE 63 mm, 11 mm\r\nGAP 3 mm, 0 mm\r\nDIRECTION 1\r\nCLS\r\n';
 
-    activeQueue.forEach(item => {
+    queueItems.forEach(item => {
       const copies = Math.max(1, parseInt(item.copias) || 1);
-      const nameEscaped = (item.nombre || '').replace(/"/g, '');
-      const skuEscaped = (item.sku || '').replace(/"/g, '');
+      const skuEscaped = (item.sku || '').replace(/"/g, '').toUpperCase();
 
       tspl += `CLS\r\n`;
       if (item.formato === 'vertical') {
-        tspl += `TEXT 120,80,"3",90,1,1,"${skuEscaped}  $${item.precio}"\r\n`;
-        tspl += `TEXT 360,80,"3",90,1,1,"${skuEscaped}  $${item.precio}"\r\n`;
+        tspl += `TEXT 110,75,"2",90,1,1,"${skuEscaped}  $${item.precio}"\r\n`;
+        tspl += `BAR 245,4,2,80\r\n`;
+        tspl += `TEXT 360,75,"2",90,1,1,"${skuEscaped}  $${item.precio}"\r\n`;
       } else {
         const leftLines = getJewelryLeftLines(item.nombre, item.sku);
         leftLines.forEach((l, idx) => {
-          const yPos = 4 + (idx * 15);
-          tspl += `TEXT 10,${yPos},"1",0,1,1,"${l}"\r\n`;
+          const textWidth = l.length * 8;
+          const lineX = Math.max(2, 55 - Math.round(textWidth / 2));
+          const yPos = 4 + (idx * 14);
+          tspl += `TEXT ${lineX},${yPos},"1",0,1,1,"${l}"\r\n`;
         });
 
         const priceText = `$ ${item.precio}.00`;
@@ -321,6 +344,14 @@ export default function LabelPrinterModal({ isOpen, onClose, initialProducts = [
       tspl += `PRINT ${copies},1\r\n`;
     });
 
+    return tspl;
+  };
+
+  // Generate Native TSPL Thermal Printer Code File (.prn)
+  const handleGenerateTSPL = () => {
+    if (activeQueue.length === 0) return;
+
+    const tspl = buildCalibratedTSPL(activeQueue);
     const blob = new Blob([tspl], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -335,44 +366,7 @@ export default function LabelPrinterModal({ isOpen, onClose, initialProducts = [
   const handlePrintDirectHardware = async () => {
     if (activeQueue.length === 0) return;
 
-    let tspl = 'SIZE 63 mm, 11 mm\r\nGAP 3 mm, 0 mm\r\nDIRECTION 1\r\nCLS\r\n';
-
-    activeQueue.forEach(item => {
-      const copies = Math.max(1, parseInt(item.copias) || 1);
-      const skuEscaped = (item.sku || '').replace(/"/g, '').toUpperCase();
-
-      tspl += `CLS\r\n`;
-      if (item.formato === 'vertical') {
-        // Aretes double 90° format:
-        tspl += `TEXT 110,75,"2",90,1,1,"${skuEscaped}  $${item.precio}"\r\n`;
-        tspl += `BAR 245,4,2,80\r\n`;
-        tspl += `TEXT 360,75,"2",90,1,1,"${skuEscaped}  $${item.precio}"\r\n`;
-      } else {
-        // 1. Left Half: Cleaned Product Name + SKU Line (12 chars max/line, 14-dot vertical spacing, mathematically centered)
-        const leftLines = getJewelryLeftLines(item.nombre, item.sku);
-        leftLines.forEach((l, idx) => {
-          const textWidth = l.length * 8;
-          const lineX = Math.max(2, 55 - Math.round(textWidth / 2));
-          const yPos = 4 + (idx * 14);
-          tspl += `TEXT ${lineX},${yPos},"1",0,1,1,"${l}"\r\n`;
-        });
-
-        // 2. Right Half of Printable Head: Price ($), Barcode Code128, SKU
-        const priceText = `$ ${item.precio}.00`;
-        const isLongSku = skuEscaped.length > 9;
-
-        const barcodeX = isLongSku ? 112 : 122;
-        const skuRightX = isLongSku ? 118 : 135;
-        const priceX = isLongSku ? 128 : 138;
-
-        tspl += `TEXT ${priceX},4,"1",0,1,1,"${priceText}"\r\n`;
-        tspl += `BARCODE ${barcodeX},22,"128",24,0,0,1,2,"${skuEscaped.substring(0, 15)}"\r\n`;
-        tspl += `TEXT ${skuRightX},54,"1",0,1,1,"${skuEscaped.substring(0, 13)}"\r\n`;
-
-        // 3. Long Adhesive Tail (32mm to 63mm): LEFT COMPLETELY BLANK!
-      }
-      tspl += `PRINT ${copies},1\r\n`;
-    });
+    const tspl = buildCalibratedTSPL(activeQueue);
 
     try {
       // 1. Try local Accesorizate WinSpool Agent (http://127.0.0.1:9123/print)

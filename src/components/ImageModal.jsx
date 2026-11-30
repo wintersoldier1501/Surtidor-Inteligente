@@ -1,9 +1,44 @@
 import React, { useState, useEffect } from 'react';
-import { X, Upload, Link as LinkIcon, Check, Image as ImageIcon } from 'lucide-react';
+import { X, Check, Image as ImageIcon, Trash2 } from 'lucide-react';
+
+// Compress uploaded image via HTML5 Canvas so Base64 stays lightweight (~20-35 KB) for localStorage & Firebase
+function compressImageFile(file, maxDim = 420, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+    reader.onload = (evt) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Formato de imagen inválido.'));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = evt.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export default function ImageModal({ product, onClose, onSaveImage }) {
   const [imageUrl, setImageUrl] = useState('');
   const [preview, setPreview] = useState('');
+  const [compressing, setCompressing] = useState(false);
 
   useEffect(() => {
     if (product) {
@@ -14,17 +49,21 @@ export default function ImageModal({ product, onClose, onSaveImage }) {
 
   if (!product) return null;
 
-  const handleFileChange = (e) => {
+  const handleFileChange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      const dataUrl = evt.target.result;
-      setPreview(dataUrl);
-      setImageUrl(dataUrl);
-    };
-    reader.readAsDataURL(file);
+    setCompressing(true);
+    try {
+      const compressedDataUrl = await compressImageFile(file);
+      setPreview(compressedDataUrl);
+      setImageUrl(compressedDataUrl);
+    } catch (err) {
+      console.error('Error comprimiendo imagen:', err);
+    } finally {
+      setCompressing(false);
+      e.target.value = '';
+    }
   };
 
   const handleUrlChange = (e) => {
@@ -33,8 +72,13 @@ export default function ImageModal({ product, onClose, onSaveImage }) {
     setPreview(val);
   };
 
+  const handleClearImage = () => {
+    setImageUrl('');
+    setPreview('');
+  };
+
   const handleSave = () => {
-    onSaveImage(product.sku, imageUrl);
+    onSaveImage(product.sku, imageUrl.trim());
     onClose();
   };
 
@@ -46,7 +90,7 @@ export default function ImageModal({ product, onClose, onSaveImage }) {
         left: 0,
         right: 0,
         bottom: 0,
-        background: 'rgba(0, 0, 0, 0.75)',
+        background: 'rgba(0, 0, 0, 0.78)',
         backdropFilter: 'blur(4px)',
         zIndex: 1000,
         display: 'flex',
@@ -61,7 +105,7 @@ export default function ImageModal({ product, onClose, onSaveImage }) {
         style={{
           maxWidth: '520px',
           width: '100%',
-          background: '#181b24',
+          background: '#121212',
           border: '1px solid var(--border-color)',
           padding: '24px',
           position: 'relative'
@@ -95,7 +139,7 @@ export default function ImageModal({ product, onClose, onSaveImage }) {
             width: '100%',
             height: '240px',
             borderRadius: 'var(--radius-md)',
-            background: '#11131a',
+            background: '#09090b',
             border: '1px solid var(--border-color)',
             display: 'flex',
             alignItems: 'center',
@@ -105,7 +149,9 @@ export default function ImageModal({ product, onClose, onSaveImage }) {
             position: 'relative'
           }}
         >
-          {preview ? (
+          {compressing ? (
+            <p style={{ color: 'var(--gold-primary)', fontSize: '0.9rem' }}>Optimizando imagen...</p>
+          ) : preview ? (
             <img src={preview} alt={product.nombre} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
           ) : (
             <div style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
@@ -121,7 +167,7 @@ export default function ImageModal({ product, onClose, onSaveImage }) {
           {/* File Upload */}
           <div>
             <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: '600', display: 'block', marginBottom: '6px' }}>
-              SUBIR FOTO DESDE TU DISPOSITIVO:
+              SUBIR FOTO DESDE TU DISPOSITIVO (Compresión automática HD ligera):
             </label>
             <input
               type="file"
@@ -141,7 +187,7 @@ export default function ImageModal({ product, onClose, onSaveImage }) {
               type="url"
               className="input-field"
               placeholder="https://..."
-              value={imageUrl}
+              value={imageUrl.startsWith('data:') ? '' : imageUrl}
               onChange={handleUrlChange}
             />
           </div>
@@ -149,11 +195,20 @@ export default function ImageModal({ product, onClose, onSaveImage }) {
         </div>
 
         {/* Footer Actions */}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
-          <button className="btn btn-outline" onClick={onClose}>Cancelar</button>
-          <button className="btn btn-gold" onClick={handleSave}>
-            <Check size={18} /> Guardar Imagen
-          </button>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+          <div>
+            {preview && (
+              <button className="btn btn-danger" onClick={handleClearImage} style={{ padding: '8px 12px', fontSize: '0.8rem' }}>
+                <Trash2 size={14} /> Quitar Foto
+              </button>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: '10px' }}>
+            <button className="btn btn-outline" onClick={onClose}>Cancelar</button>
+            <button className="btn btn-gold" onClick={handleSave} disabled={compressing}>
+              <Check size={18} /> Guardar Imagen
+            </button>
+          </div>
         </div>
 
       </div>

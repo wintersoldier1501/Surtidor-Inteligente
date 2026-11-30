@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 import { Upload, FileSpreadsheet, CheckCircle2, AlertCircle, RefreshCw, Hammer } from 'lucide-react';
 
-export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, products }) {
+export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus }) {
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
 
@@ -11,7 +11,7 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
     if (!file) return;
 
     setLoading(true);
-    setStatusMsg({ type: 'info', text: 'Procesando archivo de Excel...' });
+    setStatusMsg({ type: 'info', text: `Procesando "${file.name}"...` });
 
     const reader = new FileReader();
     reader.onload = (evt) => {
@@ -29,9 +29,11 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
         }
       } catch (err) {
         console.error('Error procesando Excel:', err);
-        setStatusMsg({ type: 'error', text: 'Error al leer el archivo. Asegúrate de que es un archivo .xlsx válido exportado de Microsip.' });
+        setStatusMsg({ type: 'error', text: 'Error al leer el archivo. Asegúrate de que es un archivo .xlsx o .xls válido exportado de Microsip.' });
       } finally {
         setLoading(false);
+        // Reset file input so uploading an updated file with the same name always triggers onChange
+        e.target.value = '';
       }
     };
 
@@ -63,29 +65,28 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
         if (vhIdx === -1 && (val.includes('vista hermosa') || val.includes('vista'))) vhIdx = idx;
         if (paseoIdx === -1 && val.includes('paseo')) paseoIdx = idx;
 
-        // General warehouse header (can be 'Almacén general', 'Almacén gene', 'Almacén gen', 'Almacén', etc.)
         if (generalIdx === -1 && (val.includes('almacén') || val.includes('almacen') || val.includes('general') || val.includes('gene')) && !val.includes('vista') && !val.includes('paseo')) {
           generalIdx = idx;
         }
       });
     }
 
-    // Fallback defaults if any header wasn't found by text
+    // Fallback defaults if any warehouse header wasn't found by text
     if (claveIdx === -1) claveIdx = 0;
     if (nombreIdx === -1) nombreIdx = (claveIdx === 0 ? 1 : 2);
     if (generalIdx === -1) generalIdx = 24; // Default column Y in raw Microsip export
     if (vhIdx === -1) vhIdx = 25; // Default column Z
     if (paseoIdx === -1) paseoIdx = 27; // Default column AB
 
-    // Robust cell value extraction helper that checks adjacent cells for merged headers
+    // Safe cell value extraction: if primaryIdx < 0 (missing optional column like price), immediately return 0!
     const extractNum = (row, primaryIdx) => {
-      if (!row) return 0;
+      if (!row || primaryIdx < 0) return 0;
       const candidateIndices = [primaryIdx, primaryIdx + 1, primaryIdx - 1, primaryIdx + 2];
       for (const i of candidateIndices) {
-        if (i >= 0 && i < row.length) {
+        if (i >= 0 && i < row.length && i !== claveIdx && i !== nombreIdx) {
           const raw = row[i];
           if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
-            const strVal = String(raw).replace(/,/g, '').trim();
+            const strVal = String(raw).replace(/[$,\s]/g, '').trim();
             const num = parseFloat(strVal);
             if (!isNaN(num)) {
               return Math.floor(num);
@@ -96,16 +97,26 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
       return 0;
     };
 
-    let updatedCount = 0;
-    let newCount = 0;
-
     const newStockMap = {};
 
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r];
       if (!row) continue;
-      const sku = String(row[claveIdx] || '').trim();
-      if (!sku || sku.toLowerCase() === 'clave' || sku.toLowerCase() === 'nan' || sku.includes('Existencia') || sku.includes('ACCESORIZATE')) continue;
+      const rawSku = String(row[claveIdx] || '').trim();
+      const skuLower = rawSku.toLowerCase();
+      if (
+        !rawSku ||
+        skuLower === 'clave' ||
+        skuLower === 'nan' ||
+        skuLower === 'total' ||
+        rawSku.includes('Existencia') ||
+        rawSku.includes('ACCESORIZATE') ||
+        rawSku.startsWith('Al ')
+      ) {
+        continue;
+      }
+
+      const sku = rawSku.toUpperCase();
 
       let nombre = String(row[nombreIdx] || '').trim();
       if (!nombre && nombreIdx + 1 < row.length) {
@@ -132,12 +143,11 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
 
     setStatusMsg({
       type: 'success',
-      text: `¡Inventario de almacenes actualizado con éxito! Se actualizaron ${updated} productos y se registraron ${created} productos nuevos.`
+      text: `¡Inventario de almacenes actualizado con éxito! Se actualizaron ${updated.toLocaleString('es-MX')} productos y se registraron ${created.toLocaleString('es-MX')} productos nuevos.`
     });
   };
 
   const processTallerExcel = (rows) => {
-    // Look for SKUs in column 0 or column 1
     const tallerSkusFound = new Set();
 
     for (let r = 0; r < rows.length; r++) {
@@ -146,6 +156,7 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
       const val = String(row[0] || '').trim();
       if (
         val &&
+        val.toLowerCase() !== 'clave' &&
         !val.includes('ACCESORIZATE') &&
         !val.includes('Existencia') &&
         !val.includes('PROCEDENCIA') &&
@@ -157,7 +168,7 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
         !val.startsWith('Al ') &&
         !val.includes('sin existencia')
       ) {
-        tallerSkusFound.add(val);
+        tallerSkusFound.add(val.toUpperCase());
       }
     }
 
@@ -165,12 +176,12 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
 
     setStatusMsg({
       type: 'success',
-      text: `¡Concentrado de Taller procesado con éxito! Se etiquetaron automáticamente ${count} productos como "Piezas de Taller".`
+      text: `¡Concentrado de Taller procesado con éxito! Se etiquetaron automáticamente ${count.toLocaleString('es-MX')} productos como "Piezas de Taller".`
     });
   };
 
   return (
-    <div className="animate-fade-in" style={{ maxWidth: '1000px', margin: '30px auto' }}>
+    <div className="animate-fade-in" style={{ maxWidth: '1000px', margin: '30px auto', padding: '0 16px' }}>
       
       {/* Title */}
       <div style={{ textAlign: 'center', marginBottom: '32px' }}>
@@ -201,7 +212,7 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
       )}
 
       {/* Upload Cards Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(400px, 1fr))', gap: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '24px' }}>
         
         {/* Card 1: Almacenes Excel */}
         <div className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: '16px', position: 'relative' }}>
@@ -237,7 +248,7 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
           >
             <Upload size={32} color="var(--gold-primary)" />
             <span style={{ fontWeight: '600', color: '#fff' }}>Hacer clic o arrastrar archivo de almacenes</span>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Formato compatible: .xlsx de Microsip</span>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Formato compatible: .xlsx / .xls de Microsip</span>
             <input
               type="file"
               accept=".xlsx, .xls"
@@ -282,7 +293,7 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
           >
             <Upload size={32} color="#c084fc" />
             <span style={{ fontWeight: '600', color: '#fff' }}>Hacer clic o arrastrar concentrado de taller</span>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Formato compatible: .xlsx de Taller</span>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Formato compatible: .xlsx / .xls de Taller</span>
             <input
               type="file"
               accept=".xlsx, .xls"
@@ -299,8 +310,8 @@ export default function ExcelImporter({ onUpdateStock, onUpdateTallerSkus, produ
       <div className="glass-card" style={{ marginTop: '32px', background: '#11131a' }}>
         <h4 style={{ color: 'var(--gold-primary)', marginBottom: '8px', fontSize: '1rem' }}>💡 ¿Cómo funciona el etiquetado inteligente?</h4>
         <ul style={{ color: 'var(--text-muted)', fontSize: '0.9rem', paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-          <li>Al cargar <strong>piezas de taller.xlsx</strong>, el sistema memoriza de forma permanente todos los códigos de taller.</li>
-          <li>Cuando cargues futuros reportes de existencias de <strong>almacenes.xlsx</strong>, aunque una pieza de taller salga en <code>0</code> en Almacén General, el sistema automáticamente sabrá que es de taller y la enviará a la <strong>Orden de Producción</strong> para los joyeros.</li>
+          <li>Al cargar <strong>piezas de taller.xlsx</strong>, el sistema memoriza en la nube todos los códigos de taller.</li>
+          <li>Cuando cargues futuros reportes de existencias de <strong>almacenes.xlsx</strong>, aunque una pieza de taller salga en <code>0</code> en Almacén General, el sistema automáticamente sabrá que es de taller y la enviará a la <strong>Orden de Fabricación</strong> si tiene insumos disponibles.</li>
         </ul>
       </div>
 
